@@ -1,0 +1,33 @@
+{
+  "project": "Example: documentation refresh",
+  "profiles": {
+    "developer": {
+      "goals": [
+        "goals.md"
+      ],
+      "constraints": [
+        "constraints.md"
+      ],
+      "decisions": [
+        "decisions.md"
+      ],
+      "current": [
+        "state.md"
+      ],
+      "next": [
+        "next.md"
+      ],
+      "evidence": [
+        "tests.md"
+      ]
+    },
+    "reviewer": {
+      "goals": [
+        "goals.md"
+      ],
+      "evidence": [
+        "tests.md"
+      ]
+    }
+  }
+}

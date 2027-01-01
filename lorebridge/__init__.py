@@ -1,2 +1,2 @@
-"""Local, provider-neutral tabletop campaign handoffs."""
-__version__ = "0.1.0"
+"""Local, provider-neutral AI project handoffs."""
+__version__ = "0.2.0"

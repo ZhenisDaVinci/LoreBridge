@@ -1,5 +1,4 @@
 import argparse
-import hashlib
 import json
 import os
 import re
@@ -7,59 +6,8 @@ import secrets
 import sys
 from pathlib import Path
 
-def stable(value):
-    return json.dumps(value, sort_keys=True, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-
-def digest(value):
-    return hashlib.sha256(stable(value)).hexdigest()
-
-def safe_file(root, relative):
-    p = Path(relative)
-    if p.is_absolute() or p.drive or not p.parts or any(x in ("..", ".") or x.startswith(".") for x in p.parts):
-        raise ValueError("only ordinary relative paths are allowed")
-    target = root.joinpath(p)
-    if not target.resolve().is_relative_to(root.resolve()):
-        raise ValueError("path escapes campaign directory")
-    for part in [target, *target.parents]:
-        if part == root:
-            break
-        if part.is_symlink() or (hasattr(part, "is_junction") and part.is_junction()):
-            raise ValueError("links are not accepted")
-    if target.absolute() != target.resolve():
-        raise ValueError("redirected paths are not accepted")
-    if not target.is_file() or target.suffix.lower() != ".md":
-        raise ValueError("allowlist entries must be existing Markdown files")
-    return target
-
-def snapshot(root):
-    root = root.resolve()
-    config = json.loads((root / "lorebridge.json").read_text(encoding="utf-8"))
-    files = config["allow"]
-    if not isinstance(files, list) or not files or not all(isinstance(x, str) for x in files):
-        raise ValueError("allow must be a nonempty list of Markdown paths")
-    names = [str(Path(f)).casefold() for f in files]
-    if len(names) != len(set(names)):
-        raise ValueError("duplicate allowlist entries")
-    documents = []
-    total = 0
-    for relative in files:
-        p = safe_file(root, relative)
-        with p.open("rb") as stream:
-            raw = stream.read(131073)
-        total += len(raw)
-        if len(raw) > 131072 or total > 524288:
-            raise ValueError("handoff size limit exceeded: curate smaller files")
-        documents.append({"path": Path(relative).as_posix(), "sha256": hashlib.sha256(raw).hexdigest(), "text": raw.decode("utf-8")})
-    content = {"schema": 1, "campaign": config["campaign"], "documents": documents}
-    return {"version": digest(content), **content}
-
-def verify_snapshot(previous, current):
-    version = previous["version"]
-    if digest({k:v for k,v in previous.items() if k != "version"}) != version:
-        raise ValueError("handoff fingerprint mismatch")
-    if version != current["version"]:
-        raise ValueError("stale handoff: generate a new snapshot before writing")
-    return version
+from .context import (stable, digest, safe_file, snapshot, verify_snapshot,
+                      load_snapshot, compare_snapshots, render_markdown, init_project)
 
 def read_ledger(path):
     records = []
@@ -125,12 +73,21 @@ def roll(root, event, question, dc, bonus, success, failure):
         lock.rmdir()
 
 def main(argv=None):
-    p = argparse.ArgumentParser(description=__doc__ or "Local RPG state handoffs and d20 journal")
+    p = argparse.ArgumentParser(description=__doc__ or "Local cross-agent project handoffs and optional RPG d20 journal")
     p.add_argument("--root", type=Path, default=Path("."))
     sub = p.add_subparsers(dest="command", required=True)
-    sub.add_parser("handoff")
-    check = sub.add_parser("check")
+    init = sub.add_parser("init", help="Create a new context notes directory")
+    init.add_argument("--name", required=True, help="Project display name")
+    handoff = sub.add_parser("handoff", help="Create reviewable JSON package")
+    handoff.add_argument("--profile", help="Explicit context profile (default: default)")
+    handoff.add_argument("--output", type=Path, help="Write a new UTF-8 file (no overwrite)")
+    check = sub.add_parser("check", help="Reject stale or conflicting handoff")
     check.add_argument("snapshot", type=Path)
+    diff = sub.add_parser("diff", help="List changed documents without their contents")
+    diff.add_argument("snapshot", type=Path)
+    render = sub.add_parser("render", help="Render verified JSON as portable Markdown")
+    render.add_argument("snapshot", type=Path)
+    render.add_argument("--output", type=Path, help="Write a new UTF-8 file (no overwrite)")
     r = sub.add_parser("roll")
     r.add_argument("id")
     r.add_argument("--question", required=True)
@@ -141,17 +98,35 @@ def main(argv=None):
     sub.add_parser("verify-rolls")
     args = p.parse_args(argv)
     try:
-        if args.command == "handoff":
-            result = snapshot(args.root)
-        elif args.command == "check":
-            old = json.loads(args.snapshot.read_text(encoding="utf-8-sig"))
-            result = {"current": verify_snapshot(old, snapshot(args.root))}
+        if args.command == "init":
+            result = init_project(args.root, args.name)
+        elif args.command == "handoff":
+            result = snapshot(args.root, args.profile)
+        elif args.command in ("check", "diff"):
+            old = load_snapshot(args.snapshot)
+            current = snapshot(args.root, old.get("profile"))
+            result = ({"current": verify_snapshot(old, current)} if args.command == "check"
+                      else compare_snapshots(old, current))
+        elif args.command == "render":
+            # Emit UTF-8 explicitly even when Windows console defaults to a code page.
+            data = render_markdown(load_snapshot(args.snapshot)).encode("utf-8")
+            if args.output:
+                with args.output.open("xb") as stream:
+                    stream.write(data)
+            else:
+                sys.stdout.buffer.write(data)
+            return 0
         elif args.command == "roll":
             result = roll(args.root, args.id, args.question, args.dc, args.bonus, args.success, args.failure)
         else:
             records = read_ledger(args.root.resolve() / "rolls.jsonl")
             result = {"events": len(records)//2, "tail": records[-1]["hash"] if records else None}
-        print(json.dumps(result, indent=2, ensure_ascii=True))
+        output = json.dumps(result, indent=2, ensure_ascii=True)
+        if args.command == "handoff" and args.output:
+            with args.output.open("xb") as stream:
+                stream.write((output + "\n").encode("utf-8"))
+        else:
+            print(output)
         return 0
     except (OSError, ValueError, KeyError, TypeError) as exc:
         print(f"error: {exc}", file=sys.stderr)

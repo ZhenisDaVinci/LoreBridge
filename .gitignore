@@ -6,3 +6,9 @@ dist/
 *.jsonl
 .lorebridge-roll.lock/
 handoff.json
+
+# Local context exports and quick-start notes (may contain private information)
+project-notes/
+handoff.md
+*-handoff.json
+*-handoff.md
